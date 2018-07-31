@@ -2,6 +2,7 @@ package pilosa
 
 import (
 	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,15 @@ const (
 	IndexNamePrefix = "idx"
 	// FrameNamePrefix the pilosa's frames prefix
 	FrameNamePrefix = "frm"
+
+	// ConfigFileExt is the extension of an index config file.
+	ConfigFileExt = ".cfg"
+
+	// ProcessingFileExt is the extension of the lock/processing index file.
+	ProcessingFileExt = ".processing"
+
+	// MappingFileExt is the extension of the mapping file.
+	MappingFileExt = ".map"
 )
 
 var (
@@ -48,7 +58,7 @@ type Driver struct {
 // which satisfies sql.IndexDriver interface
 func NewDriver(root string, client *pilosa.Client) *Driver {
 	return &Driver{
-		root:   root,
+		root:   filepath.Join(root, DriverID),
 		client: client,
 	}
 }
@@ -65,61 +75,64 @@ func (*Driver) ID() string {
 
 // Create a new index.
 func (d *Driver) Create(db, table, id string, expr []sql.ExpressionHash, config map[string]string) (sql.Index, error) {
-	path, err := mkdir(d.root, db, table, id)
+	_, err := mkdir(d.root, db, table)
 	if err != nil {
 		return nil, err
 	}
 
+	if config == nil {
+		config = make(map[string]string)
+	}
+
+	config["index"] = indexName(db, table)
+	for _, e := range expr {
+		config[hex.EncodeToString(e)] = frameName(id, e)
+	}
 	cfg := index.NewConfig(db, table, id, expr, d.ID(), config)
-	err = index.WriteConfigFile(path, cfg)
+	err = index.WriteConfigFile(d.configFileName(db, table, id), cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	return newPilosaIndex(path, d.client, cfg), nil
+	return newPilosaIndex(d.mappingFileName(db, table, id), d.client, cfg), nil
 }
 
 // LoadAll loads all indexes for given db and table
 func (d *Driver) LoadAll(db, table string) ([]sql.Index, error) {
-	root := filepath.Join(d.root, db, table)
+	path := filepath.Join(d.root, db, table)
 
 	var (
 		indexes []sql.Index
 		errors  []string
-		err     error
 	)
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+
+	configfiles, err := filepath.Glob(filepath.Join(path, "*") + ConfigFileExt)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, config := range configfiles {
+		idx, err := d.loadIndex(config)
 		if err != nil {
-			if path != root || !os.IsNotExist(err) {
+			if !errCorruptedIndex.Is(err) {
 				errors = append(errors, err.Error())
 			}
-			return filepath.SkipDir
+
+			continue
 		}
 
-		if info.IsDir() && path != root && info.Name() != "." && info.Name() != ".." {
-			idx, err := d.loadIndex(path)
-			if err != nil {
-				if !errCorruptedIndex.Is(err) {
-					errors = append(errors, err.Error())
-				}
-
-				return filepath.SkipDir
-			}
-
-			indexes = append(indexes, idx)
-		}
-
-		return nil
-	})
-
-	if len(errors) > 0 {
-		err = fmt.Errorf(strings.Join(errors, "\n"))
+		indexes = append(indexes, idx)
 	}
-	return indexes, err
+	if len(errors) > 0 {
+		return nil, fmt.Errorf(strings.Join(errors, "\n"))
+	}
+	return indexes, nil
 }
 
-func (d *Driver) loadIndex(path string) (sql.Index, error) {
-	ok, err := index.ExistsProcessingFile(path)
+func (d *Driver) loadIndex(configfile string) (sql.Index, error) {
+	mapping := strings.Replace(configfile, ConfigFileExt, MappingFileExt, 1)
+	processing := strings.Replace(configfile, ConfigFileExt, ProcessingFileExt, 1)
+	ok, err := index.ExistsProcessingFile(processing)
 	if err != nil {
 		return nil, err
 	}
@@ -127,23 +140,30 @@ func (d *Driver) loadIndex(path string) (sql.Index, error) {
 	if ok {
 		log := logrus.WithFields(logrus.Fields{
 			"err":  err,
-			"path": path,
+			"path": configfile,
 		})
 		log.Warn("could not read index file, index is corrupt and will be deleted")
 
-		if err := os.RemoveAll(path); err != nil {
-			log.Warn("unable to remove folder of corrupted index")
+		if err := os.RemoveAll(configfile); err != nil {
+			log.Warn("unable to remove corrupted index: " + configfile)
 		}
 
-		return nil, errCorruptedIndex.New(path)
+		if err := os.RemoveAll(processing); err != nil {
+			log.Warn("unable to remove corrupted index: " + processing)
+		}
+
+		if err := os.RemoveAll(mapping); err != nil {
+			log.Warn("unable to remove corrupted index: " + mapping)
+		}
+		return nil, errCorruptedIndex.New(configfile)
 	}
 
-	cfg, err := index.ReadConfigFile(path)
+	cfg, err := index.ReadConfigFile(configfile)
 	if err != nil {
 		return nil, err
 	}
 
-	idx := newPilosaIndex(path, d.client, cfg)
+	idx := newPilosaIndex(mapping, d.client, cfg)
 	return idx, nil
 }
 
@@ -161,12 +181,8 @@ func (d *Driver) Save(
 		return errInvalidIndexType.New(i)
 	}
 
-	path, err := mkdir(d.root, i.Database(), i.Table(), i.ID())
-	if err != nil {
-		return err
-	}
-
-	if err = index.CreateProcessingFile(path); err != nil {
+	processingFile := d.processingFileName(idx.Database(), idx.Table(), idx.ID())
+	if err = index.CreateProcessingFile(processingFile); err != nil {
 		return err
 	}
 
@@ -280,13 +296,18 @@ func (d *Driver) Save(
 		"id":       i.ID(),
 	}).Debugf("finished pilosa indexing")
 
-	return index.RemoveProcessingFile(path)
+	return index.RemoveProcessingFile(processingFile)
 }
 
 // Delete the index with the given path.
 func (d *Driver) Delete(idx sql.Index) error {
-	path := filepath.Join(d.root, idx.Database(), idx.Table(), idx.ID())
-	if err := os.RemoveAll(path); err != nil {
+	if err := os.RemoveAll(d.configFileName(idx.Database(), idx.Table(), idx.ID())); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(d.mappingFileName(idx.Database(), idx.Table(), idx.ID())); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(d.processingFileName(idx.Database(), idx.Table(), idx.ID())); err != nil {
 		return err
 	}
 
@@ -420,4 +441,16 @@ func frameName(id string, ex sql.ExpressionHash) string {
 func mkdir(elem ...string) (string, error) {
 	path := filepath.Join(elem...)
 	return path, os.MkdirAll(path, 0750)
+}
+
+func (d *Driver) configFileName(db, table, id string) string {
+	return filepath.Join(d.root, db, table, id) + ConfigFileExt
+}
+
+func (d *Driver) processingFileName(db, table, id string) string {
+	return filepath.Join(d.root, db, table, id) + ProcessingFileExt
+}
+
+func (d *Driver) mappingFileName(db, table, id string) string {
+	return filepath.Join(d.root, db, table, id) + MappingFileExt
 }

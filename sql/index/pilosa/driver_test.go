@@ -44,7 +44,7 @@ func TestID(t *testing.T) {
 func TestLoadAll(t *testing.T) {
 	require := require.New(t)
 
-	path, err := ioutil.TempDir(os.TempDir(), "indexes")
+	path, err := ioutil.TempDir(os.TempDir(), "indexes-")
 	require.NoError(err)
 	defer os.RemoveAll(path)
 
@@ -94,7 +94,7 @@ func TestSaveAndLoad(t *testing.T) {
 
 	db, table, id := "db_name", "table_name", "index_id"
 	expressions := makeExpressions("lang", "hash")
-	path, err := ioutil.TempDir(os.TempDir(), "indexes")
+	path, err := ioutil.TempDir("", "indexes")
 	require.NoError(err)
 	defer os.RemoveAll(path)
 
@@ -188,7 +188,7 @@ func TestSaveAndGetAll(t *testing.T) {
 
 	db, table, id := "db_name", "table_name", "index_id"
 	expressions := makeExpressions("lang", "hash")
-	path, err := ioutil.TempDir(os.TempDir(), "indexes")
+	path, err := ioutil.TempDir("", "indexes")
 	require.NoError(err)
 	defer os.RemoveAll(path)
 
@@ -218,17 +218,21 @@ func TestSaveAndGetAll(t *testing.T) {
 
 func TestLoadCorruptedIndex(t *testing.T) {
 	require := require.New(t)
-	path, err := ioutil.TempDir(os.TempDir(), "indexes")
+	path, err := ioutil.TempDir("", "indexes")
 	require.NoError(err)
 	defer os.RemoveAll(path)
 
-	require.NoError(index.CreateProcessingFile(path))
+	d := NewIndexDriver(path).(*Driver)
+	_, err = d.Create("db", "table", "id", nil, nil)
+	require.NoError(err)
 
-	_, err = new(Driver).loadIndex(path)
+	require.NoError(index.CreateProcessingFile(d.processingFileName("db", "table", "id")))
+
+	_, err = d.loadIndex(d.configFileName("db", "table", "id"))
 	require.Error(err)
 	require.True(errCorruptedIndex.Is(err))
 
-	_, err = os.Stat(path)
+	_, err = os.Stat(d.processingFileName("db", "table", "id"))
 	require.Error(err)
 	require.True(os.IsNotExist(err))
 }
@@ -240,9 +244,9 @@ func TestDelete(t *testing.T) {
 	require := require.New(t)
 
 	db, table, id := "db_name", "table_name", "index_id"
-	path, err := ioutil.TempDir(os.TempDir(), "indexes")
+	root, err := ioutil.TempDir("", "indexes")
 	require.NoError(err)
-	defer os.RemoveAll(path)
+	defer os.RemoveAll(root)
 
 	h1 := sha1.Sum([]byte("lang"))
 	exh1 := sql.ExpressionHash(h1[:])
@@ -252,7 +256,7 @@ func TestDelete(t *testing.T) {
 
 	expressions := []sql.ExpressionHash{exh1, exh2}
 
-	d := NewIndexDriver(path)
+	d := NewIndexDriver(root)
 	sqlIdx, err := d.Create(db, table, id, expressions, nil)
 	require.NoError(err)
 
@@ -262,7 +266,7 @@ func TestDelete(t *testing.T) {
 
 func TestLoadAllDirectoryDoesNotExist(t *testing.T) {
 	require := require.New(t)
-	tmpDir, err := ioutil.TempDir(os.TempDir(), "pilosa-")
+	tmpDir, err := ioutil.TempDir("", "pilosa-")
 	require.NoError(err)
 
 	defer func() {

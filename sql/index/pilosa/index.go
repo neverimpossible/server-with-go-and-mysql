@@ -10,7 +10,6 @@ import (
 
 // pilosaIndex is an pilosa implementation of sql.Index interface
 type pilosaIndex struct {
-	path    string
 	client  *pilosa.Client
 	mapping *mapping
 
@@ -20,15 +19,14 @@ type pilosaIndex struct {
 	expressions []sql.ExpressionHash
 }
 
-func newPilosaIndex(path string, client *pilosa.Client, cfg *index.Config) *pilosaIndex {
+func newPilosaIndex(mappingfile string, client *pilosa.Client, cfg *index.Config) *pilosaIndex {
 	return &pilosaIndex{
-		path:        path,
 		client:      client,
 		db:          cfg.DB,
 		table:       cfg.Table,
 		id:          cfg.ID,
 		expressions: cfg.ExpressionHashes(),
-		mapping:     newMapping(path),
+		mapping:     newMapping(mappingfile),
 	}
 }
 

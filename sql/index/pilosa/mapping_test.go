@@ -3,6 +3,7 @@ package pilosa
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,11 +12,11 @@ import (
 func TestRowID(t *testing.T) {
 	require := require.New(t)
 
-	path, err := mkdir(os.TempDir(), "mapping_test")
+	root, err := mkdir(os.TempDir(), "mapping_test")
 	require.NoError(err)
-	defer os.RemoveAll(path)
+	defer os.RemoveAll(root)
 
-	m := newMapping(path)
+	m := newMapping(filepath.Join(root, "id.map"))
 	m.open()
 	defer m.close()
 
@@ -36,11 +37,11 @@ func TestRowID(t *testing.T) {
 func TestLocation(t *testing.T) {
 	require := require.New(t)
 
-	path, err := mkdir(os.TempDir(), "mapping_test")
+	root, err := mkdir(os.TempDir(), "mapping_test")
 	require.NoError(err)
-	defer os.RemoveAll(path)
+	defer os.RemoveAll(root)
 
-	m := newMapping(path)
+	m := newMapping(filepath.Join(root, "id.map"))
 	m.open()
 	defer m.close()
 
@@ -67,11 +68,11 @@ func TestLocation(t *testing.T) {
 func TestGet(t *testing.T) {
 	require := require.New(t)
 
-	path, err := mkdir(os.TempDir(), "mapping_test")
+	root, err := mkdir(os.TempDir(), "mapping_test")
 	require.NoError(err)
-	defer os.RemoveAll(path)
+	defer os.RemoveAll(root)
 
-	m := newMapping(path)
+	m := newMapping(filepath.Join(root, "id.map"))
 	m.open()
 	defer m.close()
 
